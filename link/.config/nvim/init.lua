@@ -14,6 +14,10 @@ vim.g.mapleader = ' '
 vim.g.loaded_perl_provider = 0
 vim.g.loaded_ruby_provider = 0
 
+-- no clipboard query: terminal.app prints it into the buffer ("+q4D73"), and
+-- over ssh nvim cannot tell that is what it is talking to
+vim.g.termfeatures = { osc52 = false }
+
 require('lazy').setup({
   -- editing
   'alvan/vim-closetag',

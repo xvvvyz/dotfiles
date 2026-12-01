@@ -34,6 +34,10 @@ export SAVEHIST=10000000
 export VISUAL="nvim"
 export ZGEN_RESET_ON_CHANGE=("$HOME/.zshrc")
 
+# over ssh the terminal answers neovim's startup queries too late: it warns
+# (E1568) and the late answers land in the buffer. See :help 'ttyfast'
+[ -n "$SSH_CONNECTION" ] && export NVIM_NOTTYFAST=1
+
 setopt appendhistory
 setopt incappendhistory
 setopt sharehistory
