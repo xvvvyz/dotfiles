@@ -35,6 +35,11 @@ if command -v bun; then
   xargs bun i -g < "${list_file_bun_packages}"
 fi
 
+if command -v agy; then
+  fancy_print "updating agy..."
+  agy update
+fi
+
 if command -v uv; then
   fancy_print "updating uv tools..."
   uv tool upgrade --all

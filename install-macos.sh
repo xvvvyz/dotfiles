@@ -65,6 +65,14 @@ done < "${list_file_brew_casks}"
 fancy_print "installing bun packages..."
 xargs bun i -g < "${list_file_bun_packages}" || true
 
+# agy's installer atomically rewrites ~/.zshrc regardless of permissions;
+# point HOME at a temp dir so it leaves our symlinked dotfiles untouched.
+fancy_print "installing agy..."
+agy_home=$(mktemp -d)
+curl -fsSL https://antigravity.google/cli/install.sh -o "$agy_home/install.sh"
+HOME="$agy_home" bash "$agy_home/install.sh" --dir "$HOME/.local/bin"
+rm -rf "$agy_home"
+
 fancy_print "installing uv tools..."
 xargs -n 1 uv tool install --upgrade < "${list_file_uv_tools}"
 
