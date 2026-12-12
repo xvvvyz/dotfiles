@@ -1,8 +1,4 @@
 ableton-live-suite
-firefox
-imageoptim
 jellyfin-media-player
-linearmouse
-protonvpn
 signal
 tailscale-app
