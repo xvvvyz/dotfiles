@@ -1,29 +1,22 @@
 link/.claude/
 link/.codex/
 link/.config/.wrangler/
-link/.config/JetBrains/
-link/.config/autostart/
+link/.config/antigravity/
 link/.config/btop/
+link/.config/com.docker.sandboxes/
 link/.config/configstore/
 link/.config/dconf/
-link/.config/enchant/
-link/.config/epiphany/
-link/.config/evolution/
-link/.config/fish/
-link/.config/gatsby/
-link/.config/github-copilot/
 link/.config/gtk-3.0/
 link/.config/jgit/
 link/.config/mimeapps.list
 link/.config/nextjs-nodejs/
 link/.config/protonvpn/
-link/.config/pulse/
 link/.config/qBittorrent/
+link/.config/sandboxes/
 link/.config/sanity/
 link/.config/systemd/
 link/.config/user-dirs.dirs
 link/.config/user-dirs.locale
-link/.config/yarn/
 link/.docker/
 
 link/.config/gh/*
@@ -31,9 +24,6 @@ link/.config/gh/*
 
 link/.config/nvim/*
 !link/.config/nvim/init.lua
-
-link/.config/zed/*
-!link/.config/zed/settings.json
 
 link/.gnupg/*
 !link/.gnupg/gpg-agent.conf
