@@ -1,0 +1,279 @@
+#!/usr/bin/env zsh
+
+# finds and removes files left behind by macos apps and tools that are no
+# longer installed.
+#
+# a match is "sure" when it is keyed by a bundle id that nothing installed
+# uses, or when it is a cache or log folder that nothing installed claims.
+# those are removed. a match is "unsure" when only a folder name ties it to an
+# app (in application support, ~/.config, ~/.local or a ~/.dotfolder), or when
+# the vendor still has another app installed. those are only removed if you
+# say so.
+
+# names macos and these dotfiles keep data under that no app, command or
+# framework on disk is called.
+_leftovers_known_names=(
+  homebrew addressbook animoji appstore callhistorydb callhistorytransactions
+  clouddocs cloudkit configurationprofiles controlcenter coreparsec
+  coresimulator crashreporter diagnosticreports differentialprivacy diskimages
+  familycircle fileprovider gamekit geoservices icloud icdd ilifemediabrowser
+  knowledge metadata mobilesync networkserviceproxy passkit quicklook
+  sesstorage syncservices sharedimagecache cleanupatstartup
+  privacypreservingmeasurement baseband assistant trickplay lsmimagecache
+  arfilecache jetpackcache minilauncher amsdatamigratortool
+  dotfiles zgenom trash
+)
+
+# bundle id namespaces that belong to the system. is.workflow is the shortcuts
+# app, which still uses its pre-apple ids.
+_leftovers_system_ids='(com.apple|is.workflow|com.openssh|org.cups|org.llvm|org.ntp|org.openssh|org.postfix|org.swift)'
+
+# bundle id parts too generic to tie a folder to one app.
+_leftovers_generic='(apps|macos|desktop|helper|client|agent|browser|launcher|updater|electron|installer|native|stable|beta)'
+
+_leftovers_size() {
+  if (( $1 >= 1048576 )); then
+    printf '%.1fG' $(( $1 / 1048576. ))
+  elif (( $1 >= 1024 )); then
+    printf '%.0fM' $(( $1 / 1024. ))
+  else
+    printf '%dK' $1
+  fi
+}
+
+# prints paths with their size from the caller's kb.
+_leftovers_print() {
+  local item
+  for item; do
+    printf '  %7s %s\n' "$(_leftovers_size ${kb[$item]:-0})" "${item/#$HOME/~}"
+  done
+}
+
+# fills the caller's ids, prefixes, vendors, names and fuzzy with everything
+# installed: apps and the helpers inside them, commands, global packages, and
+# the system's own frameworks and daemons.
+_leftovers_index() {
+  local -a apps plists rawids parts tokens
+  local app id brew=${HOMEBREW_PREFIX:-/opt/homebrew} i
+
+  # every app bundle in the usual places, plus whatever spotlight knows about.
+  # homebrew formulae like pinentry-mac keep their app inside the cellar.
+  apps=(${(uf)"$(
+    find /Applications /System/Applications /System/Library/CoreServices \
+      /Library/Application\ Support ~/Applications ~/Library/Application\ Support \
+      $brew/Cellar $brew/Caskroom \
+      -maxdepth 4 -name '*.app' -prune 2>/dev/null
+    mdfind 'kMDItemContentType == "com.apple.application-bundle"' 2>/dev/null
+  )"})
+
+  for app in $apps; do
+    id=${${app:t:r:l}//[^a-z0-9]/}
+    [[ $app != /System/* ]] && (( $#id >= 4 )) && fuzzy+=($id)
+    tokens+=($id $app/Contents/MacOS/*(:t))
+
+    # launchd jobs and privileged helpers an app ships are named by their label.
+    parts=($app/Contents/Library/Launch(Services|Agents|Daemons)/*(:t))
+    rawids+=(${parts%.plist})
+
+    # helpers, extensions and xpc services have bundle ids of their own.
+    plists+=(
+      $app/Contents/Info.plist(N) $app/Info.plist(N) $app/Wrapper/*.app/Info.plist
+      $app/Contents/{PlugIns,XPCServices,Helpers,Frameworks,Resources,SharedSupport,MacOS,Library/LoginItems}/*.(app|appex|xpc)/Contents/Info.plist
+    )
+  done
+
+  if (( $#plists )); then
+    rawids+=(${(f)"$(print -rN -- $plists |
+      xargs -0 -n 1 -P 8 plutil -extract CFBundleIdentifier raw -o - 2>/dev/null)"})
+  fi
+
+  for id in ${(u)rawids:l}; do
+    [[ $id == [a-z0-9_-]##(.[a-z0-9_-]##)## ]] || continue
+    ids[$id]=1
+    parts=(${(s:.:)id})
+    vendors[$parts[1].$parts[2]]=1
+
+    for (( i = 2; i < $#parts; i++ )); do
+      prefixes[${(j:.:)parts[1,i]}]=1
+    done
+
+    [[ $id == com.apple.* ]] && continue
+    parts=(${parts[2,-1]//[^a-z0-9]/})
+    tokens+=($parts)
+    fuzzy+=(${${(M)parts:#?(#c4,)}:#$~_leftovers_generic})
+  done
+
+  fuzzy=(${(u)fuzzy})
+
+  tokens+=(
+    ${(k)commands} /usr/libexec/*(:t) /usr/sbin/*(:t)
+    $brew/(Cellar|Caskroom)/*(:t)
+    ~/.bun/install/global/node_modules/{[^@]*,@*/*}(:t)
+    $brew/lib/node_modules/{[^@]*,@*/*}(:t)
+    ~/.local/share/uv/tools/*(:t)
+    /System/Library/{Frameworks,PrivateFrameworks}/*.framework(:t:r)
+    /System/Library/{Frameworks,PrivateFrameworks}/*.framework/{Versions/A/,}{Support,XPCServices}/*(:t:r)
+    /System/Library/Launch(Agents|Daemons)/*.plist(:t:r:e)
+    $_leftovers_known_names
+  )
+
+  for id in ${${tokens:l}//[^a-z0-9]/}; do
+    names[$id]=1
+  done
+}
+
+# succeeds if a bundle id is installed: it is, extends, or is extended by a
+# known id.
+_leftovers_has_id() {
+  local id=$1
+  while [[ $id == *.* ]] && (( ! ${+ids[$id]} )); do id=${id%.*}; done
+  [[ $id == *.* ]] || (( ${+prefixes[$1]} ))
+}
+
+# succeeds if a plain name is installed: it, its first word or any dotted
+# part of it names something installed, or it overlaps an app's name. names
+# too short to judge count as installed.
+_leftovers_has_name() {
+  local name=${1//[^a-z0-9]/} token
+
+  (( $#name < 3 )) && return 0
+
+  for token in $name ${1%%[^a-z0-9]*} ${(s:.:)1}; do
+    token=${token//[^a-z0-9]/}
+    (( $#token >= 3 && ${+names[$token]} )) && return 0
+  done
+
+  for token in $fuzzy; do
+    [[ $name == *$token* || ( $#name -ge 4 && $token == *$name* ) ]] && return 0
+  done
+
+  return 1
+}
+
+# fills the caller's kb, sure and unsure with leftovers, largest first.
+_leftovers_find() {
+  setopt local_options extended_glob null_glob
+
+  local -A ids prefixes vendors names
+  local -a fuzzy rows parts
+  local item key verdict prog ucache
+
+  _leftovers_index
+
+  # if finder isn't in the list, app discovery is broken. bail out rather than
+  # treat everything as uninstalled.
+  if (( ! ${+ids[com.apple.finder]} )); then
+    print "  couldn't read installed apps, skipping"
+    return 1
+  fi
+
+  ucache=$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null)
+  [[ -d $ucache ]] || ucache=/nonexistent
+
+  for item in \
+    {$HOME,}/Library/{Application\ Support,Caches,Logs}/*(/) \
+    ~/Library/{Containers,Group\ Containers,Application\ Scripts,Saved\ Application\ State,HTTPStorages,WebKit,Cookies,Preferences,Preferences/ByHost}/* \
+    /Library/{Preferences,PrivilegedHelperTools}/* \
+    ${ucache%/}/*(/) \
+    ~/.(cache|config)/*(/) ~/.local/(share|state)/*(/) ~/.*(/); do
+    # never touch symlinks (managed by these dotfiles), git checkouts, or the
+    # folders that hold everything else.
+    [[ -L $item || -e $item/.git || $item == $HOME/.(cache|config|local|Trash) ]] && continue
+
+    # reduce the file name to the bundle id or app name it was created for.
+    key=${${item:t}#.}
+    key=${key%.(plist|savedState|binarycookies)}
+    key=${key%.[[:xdigit:]](#c8)-[[:xdigit:]-](#c27)}
+    key=${key#[A-Z0-9](#c10).}
+    key=${${key:l}#(group|groups|systemgroup).}
+
+    [[ $key == $~_leftovers_system_ids(.*|) ]] && continue
+
+    if [[ $key == [a-z]##.[^.[:space:]]##.[^[:space:]]## ]]; then
+      _leftovers_has_id $key && continue
+      parts=(${(s:.:)key})
+      (( ${+vendors[$parts[1].$parts[2]]} )) && verdict=unsure || verdict=sure
+    else
+      # where a plain name lives decides how much the match is worth. caches
+      # and logs are disposable; the rest might be settings or data. plain
+      # names anywhere else belong to macos itself.
+      case ${item:h} in
+        $HOME/Library/(Caches|Logs)|$HOME/.cache) verdict=sure ;;
+        $HOME/Library/Application\ Support|$HOME/.config|$HOME/.local/*|$HOME) verdict=unsure ;;
+        *) continue ;;
+      esac
+      _leftovers_has_name $key && continue
+    fi
+
+    rows+=("${${"$(du -sk $item 2>/dev/null)"%%[[:space:]]*}:-0}"$'\t'"$verdict"$'\t'"$item")
+  done
+
+  # a launchd job is orphaned once the program it starts is gone.
+  for item in ~/Library/LaunchAgents/*.plist /Library/Launch(Agents|Daemons)/*.plist; do
+    prog=$(plutil -extract Program raw -o - $item 2>/dev/null) ||
+      prog=$(plutil -extract ProgramArguments.0 raw -o - $item 2>/dev/null) || continue
+    [[ $prog == /* && ! -e $prog ]] && rows+=("4"$'\t'"sure"$'\t'"$item")
+  done
+
+  for item in ${(On)rows}; do
+    parts=("${(@ps:\t:)item}")
+    kb[$parts[3]]=$parts[1]
+    [[ $parts[2] == sure ]] && sure+=($parts[3]) || unsure+=($parts[3])
+  done
+}
+
+# removes leftovers from uninstalled apps. pass -n to only list what would go.
+remove_leftovers() {
+  emulate -L zsh
+
+  local -A kb
+  local -a sure unsure failed
+  local item answer freed=0
+
+  _leftovers_find || return 0
+
+  if [[ $1 == -n ]]; then
+    print "  would remove:"
+    _leftovers_print $sure
+    print "  would ask about:"
+    _leftovers_print $unsure
+    print "  $#sure sure, $#unsure unsure. nothing was removed."
+    return 0
+  fi
+
+  if (( $#unsure )) && [[ -t 0 ]]; then
+    print "  these only look like leftovers, so check them first:"
+    _leftovers_print $unsure
+    print -n "  remove these too? (y/n): "
+    read -r answer
+    [[ $answer == ([Yy]|[Yy][Ee][Ss]) ]] && sure+=($unsure) && unsure=()
+  fi
+
+  for item in $sure; do
+    # system level files need root; everything else is ours. some tools (like
+    # dotslash) make their folders read-only, which rm can't empty, so make
+    # them writable and try again.
+    if [[ -w ${item:h} ]]; then
+      rm -rf -- $item 2>/dev/null ||
+        { chmod -R u+w -- $item 2>/dev/null; rm -rf -- $item 2>/dev/null }
+    else
+      sudo rm -rf -- $item 2>/dev/null
+    fi
+
+    if [[ -e $item || -L $item ]]; then
+      failed+=($item)
+    else
+      (( freed += ${kb[$item]} ))
+    fi
+  done
+
+  print "  removed $(( $#sure - $#failed )) items, freed $(_leftovers_size $freed)"
+  (( $#unsure )) && print "  kept $#unsure unsure items"
+
+  if (( $#failed )); then
+    print "  couldn't remove $#failed items (if they're in ~/Library/Containers, give the terminal full disk access):"
+    _leftovers_print $failed
+  fi
+
+  return 0
+}

@@ -4,6 +4,7 @@ set -euo pipefail
 
 source "${0:A:h}/utilities/env"
 source "${0:A:h}/utilities/fancy-print"
+source "${0:A:h}/utilities/leftovers"
 
 if command -v brew &>/dev/null; then
   fancy_print "cleaning brew..."
@@ -58,6 +59,11 @@ if command -v docker &>/dev/null; then
   else
     fancy_print "skipping docker..."
   fi
+fi
+
+if is_macos; then
+  fancy_print "removing leftovers from uninstalled apps..."
+  remove_leftovers
 fi
 
 fancy_print "done!"
