@@ -16,6 +16,7 @@ pinentry-tty
 python3-pip
 python3-pynvim
 ripgrep
+rsync
 scdaemon
 tmux
 unzip
