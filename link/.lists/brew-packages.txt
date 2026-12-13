@@ -12,6 +12,7 @@ neovim
 node
 pinentry-mac
 ripgrep
+rsync
 tmux
 uv
 vhs
