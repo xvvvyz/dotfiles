@@ -11,7 +11,8 @@
 # say so.
 
 # names macos and these dotfiles keep data under that no app, command or
-# framework on disk is called.
+# framework on disk is called. the google ones are written by any app that
+# embeds firebase.
 _leftovers_known_names=(
   homebrew addressbook animoji appstore callhistorydb callhistorytransactions
   clouddocs cloudkit configurationprofiles controlcenter coreparsec
@@ -21,7 +22,7 @@ _leftovers_known_names=(
   sesstorage syncservices sharedimagecache cleanupatstartup
   privacypreservingmeasurement baseband assistant trickplay lsmimagecache
   arfilecache jetpackcache minilauncher amsdatamigratortool
-  dotfiles zgenom trash
+  dotfiles zgenom trash googleheartbeatstorage googlesdksevents
 )
 
 # bundle id namespaces that belong to the system. is.workflow is the shortcuts
@@ -30,6 +31,9 @@ _leftovers_system_ids='(com.apple|is.workflow|com.openssh|org.cups|org.llvm|org.
 
 # bundle id parts too generic to tie a folder to one app.
 _leftovers_generic='(apps|macos|desktop|helper|client|agent|browser|launcher|updater|electron|installer|native|stable|beta)'
+
+# what a key looks like when it is a bundle id rather than a plain name.
+_leftovers_id='[a-z]##.[^.[:space:]]##.[^[:space:]]##'
 
 _leftovers_size() {
   if (( $1 >= 1048576 )); then
@@ -49,24 +53,69 @@ _leftovers_print() {
   done
 }
 
-# fills the caller's ids, prefixes, vendors, names and fuzzy with everything
-# installed: apps and the helpers inside them, commands, global packages, and
-# the system's own frameworks and daemons.
-_leftovers_index() {
-  local -a apps plists rawids parts tokens
-  local app id brew=${HOMEBREW_PREFIX:-/opt/homebrew} i
+# sets REPLY to the bundle id or app name a file or folder was created for.
+_leftovers_key() {
+  REPLY=${${1:t}#.}
+  REPLY=${REPLY%.(plist|savedState|binarycookies)}
+  REPLY=${REPLY%.[[:xdigit:]](#c8)-[[:xdigit:]-](#c27)}
+  REPLY=${REPLY#[A-Z0-9](#c10).}
+  REPLY=${${REPLY:l}#(group|groups|systemgroup).}
+}
 
-  # every app bundle in the usual places, plus whatever spotlight knows about.
-  # homebrew formulae like pinentry-mac keep their app inside the cellar.
-  apps=(${(uf)"$(
-    find /Applications /System/Applications /System/Library/CoreServices \
-      /Library/Application\ Support ~/Applications ~/Library/Application\ Support \
-      $brew/Cellar $brew/Caskroom \
-      -maxdepth 4 -name '*.app' -prune 2>/dev/null
-    mdfind 'kMDItemContentType == "com.apple.application-bundle"' 2>/dev/null
-  )"})
+# succeeds if a bundle id is installed: it is, extends, or is extended by a
+# known id.
+_leftovers_has_id() {
+  local id=$1
+  while [[ $id == *.* ]] && (( ! ${+ids[$id]} )); do id=${id%.*}; done
+  [[ $id == *.* ]] || (( ${+prefixes[$1]} ))
+}
 
-  for app in $apps; do
+# succeeds if a plain name is installed: it, its first word or any dotted
+# part of it names something installed, or it overlaps an app's name. names
+# too short to judge count as installed.
+_leftovers_has_name() {
+  local name=${1//[^a-z0-9]/} token
+
+  (( $#name < 3 )) && return 0
+
+  for token in $name ${1%%[^a-z0-9]*} ${(s:.:)1}; do
+    token=${token//[^a-z0-9]/}
+    (( $#token >= 3 && ${+names[$token]} )) && return 0
+  done
+
+  for token in $fuzzy; do
+    [[ $name == *$token* || ( $#name -ge 4 && $token == *$name* ) ]] && return 0
+  done
+
+  return 1
+}
+
+# succeeds if a key belongs to the system or to something installed.
+_leftovers_installed() {
+  [[ $1 == $~_leftovers_system_ids(.*|) ]] && return 0
+
+  if [[ $1 == $~_leftovers_id ]]; then
+    _leftovers_has_id $1
+  else
+    _leftovers_has_name $1
+  fi
+}
+
+# records what installed things are called in the caller's names.
+_leftovers_add_names() {
+  local name
+  for name in ${${@:l}//[^a-z0-9]/}; do
+    names[$name]=1
+  done
+}
+
+# adds apps and the helpers inside them to the caller's ids, prefixes,
+# vendors, names and fuzzy.
+_leftovers_add_apps() {
+  local -a plists rawids parts tokens
+  local app id i
+
+  for app; do
     id=${${app:t:r:l}//[^a-z0-9]/}
     [[ $app != /System/* ]] && (( $#id >= 4 )) && fuzzy+=($id)
     tokens+=($id $app/Contents/MacOS/*(:t))
@@ -104,57 +153,59 @@ _leftovers_index() {
   done
 
   fuzzy=(${(u)fuzzy})
+  _leftovers_add_names $tokens
+}
 
-  tokens+=(
-    ${(k)commands} /usr/libexec/*(:t) /usr/sbin/*(:t)
-    $brew/(Cellar|Caskroom)/*(:t)
-    ~/.bun/install/global/node_modules/{[^@]*,@*/*}(:t)
-    $brew/lib/node_modules/{[^@]*,@*/*}(:t)
-    ~/.local/share/uv/tools/*(:t)
-    /System/Library/{Frameworks,PrivateFrameworks}/*.framework(:t:r)
-    /System/Library/{Frameworks,PrivateFrameworks}/*.framework/{Versions/A/,}{Support,XPCServices}/*(:t:r)
-    /System/Library/Launch(Agents|Daemons)/*.plist(:t:r:e)
+# fills the caller's ids, prefixes, vendors, names and fuzzy with everything
+# installed: apps and the helpers inside them, commands, global packages, and
+# the system's own frameworks and daemons.
+_leftovers_index() {
+  local -a apps hosted vouched
+  local app brew=${HOMEBREW_PREFIX:-/opt/homebrew}
+  local host="(|$HOME)/Library/(Application Support|Caches)"
+
+  # every app bundle in the usual places, plus whatever spotlight knows about.
+  # homebrew formulae like pinentry-mac keep their app inside the cellar.
+  apps=(${(uf)"$(
+    find /Applications /System/Applications /System/Library/CoreServices \
+      /Library/Application\ Support ~/Applications ~/Library/Application\ Support \
+      $brew/Cellar $brew/Caskroom \
+      -maxdepth 4 -name '*.app' -prune 2>/dev/null
+    mdfind 'kMDItemContentType == "com.apple.application-bundle"' 2>/dev/null
+  )"})
+
+  # apps inside application support or caches (updaters, mostly) wait until
+  # everything else is indexed.
+  hosted=(${(M)apps:#$~host/*})
+  _leftovers_add_apps ${apps:|hosted}
+
+  _leftovers_add_names \
+    ${(k)commands} /usr/libexec/*(:t) /usr/sbin/*(:t) \
+    $brew/(Cellar|Caskroom)/*(:t) \
+    ~/.bun/install/global/node_modules/{[^@]*,@*/*}(:t) \
+    $brew/lib/node_modules/{[^@]*,@*/*}(:t) \
+    ~/.local/share/uv/tools/*(:t) \
+    /System/Library/{Frameworks,PrivateFrameworks}/*.framework(:t:r) \
+    /System/Library/{Frameworks,PrivateFrameworks}/*.framework/{Versions/A/,}{Support,XPCServices}/*(:t:r) \
+    /System/Library/Launch(Agents|Daemons)/*.plist(:t:r:e) \
     $_leftovers_known_names
-  )
 
-  for id in ${${tokens:l}//[^a-z0-9]/}; do
-    names[$id]=1
-  done
-}
-
-# succeeds if a bundle id is installed: it is, extends, or is extended by a
-# known id.
-_leftovers_has_id() {
-  local id=$1
-  while [[ $id == *.* ]] && (( ! ${+ids[$id]} )); do id=${id%.*}; done
-  [[ $id == *.* ]] || (( ${+prefixes[$1]} ))
-}
-
-# succeeds if a plain name is installed: it, its first word or any dotted
-# part of it names something installed, or it overlaps an app's name. names
-# too short to judge count as installed.
-_leftovers_has_name() {
-  local name=${1//[^a-z0-9]/} token
-
-  (( $#name < 3 )) && return 0
-
-  for token in $name ${1%%[^a-z0-9]*} ${(s:.:)1}; do
-    token=${token//[^a-z0-9]/}
-    (( $#token >= 3 && ${+names[$token]} )) && return 0
+  # an app in one of those folders only counts if something outside the
+  # folder is installed. an updater that outlives its app can't vouch for
+  # itself, or for the folder and launchd job it leaves behind.
+  for app in $hosted; do
+    _leftovers_key ${${app#$~host/}%%/*}
+    _leftovers_installed $REPLY && vouched+=($app)
   done
 
-  for token in $fuzzy; do
-    [[ $name == *$token* || ( $#name -ge 4 && $token == *$name* ) ]] && return 0
-  done
-
-  return 1
+  _leftovers_add_apps $vouched
 }
 
 # fills the caller's kb, sure and unsure with leftovers, largest first.
 _leftovers_find() {
   setopt local_options extended_glob null_glob
 
-  local -A ids prefixes vendors names
+  local -A ids prefixes vendors names found
   local -a fuzzy rows parts
   local item key verdict prog ucache
 
@@ -180,17 +231,11 @@ _leftovers_find() {
     # folders that hold everything else.
     [[ -L $item || -e $item/.git || $item == $HOME/.(cache|config|local|Trash) ]] && continue
 
-    # reduce the file name to the bundle id or app name it was created for.
-    key=${${item:t}#.}
-    key=${key%.(plist|savedState|binarycookies)}
-    key=${key%.[[:xdigit:]](#c8)-[[:xdigit:]-](#c27)}
-    key=${key#[A-Z0-9](#c10).}
-    key=${${key:l}#(group|groups|systemgroup).}
+    _leftovers_key $item
+    key=$REPLY
+    _leftovers_installed $key && continue
 
-    [[ $key == $~_leftovers_system_ids(.*|) ]] && continue
-
-    if [[ $key == [a-z]##.[^.[:space:]]##.[^[:space:]]## ]]; then
-      _leftovers_has_id $key && continue
+    if [[ $key == $~_leftovers_id ]]; then
       parts=(${(s:.:)key})
       (( ${+vendors[$parts[1].$parts[2]]} )) && verdict=unsure || verdict=sure
     else
@@ -202,23 +247,38 @@ _leftovers_find() {
         $HOME/Library/Application\ Support|$HOME/.config|$HOME/.local/*|$HOME) verdict=unsure ;;
         *) continue ;;
       esac
-      _leftovers_has_name $key && continue
     fi
 
-    rows+=("${${"$(du -sk $item 2>/dev/null)"%%[[:space:]]*}:-0}"$'\t'"$verdict"$'\t'"$item")
+    found[$item]=$verdict
+    kb[$item]=${${"$(du -sk $item 2>/dev/null)"%%[[:space:]]*}:-0}
   done
 
-  # a launchd job is orphaned once the program it starts is gone.
+  # a launchd job is orphaned once the program it starts is gone. one whose
+  # program lives inside a leftover goes when that leftover does.
   for item in ~/Library/LaunchAgents/*.plist /Library/Launch(Agents|Daemons)/*.plist; do
     prog=$(plutil -extract Program raw -o - $item 2>/dev/null) ||
       prog=$(plutil -extract ProgramArguments.0 raw -o - $item 2>/dev/null) || continue
-    [[ $prog == /* && ! -e $prog ]] && rows+=("4"$'\t'"sure"$'\t'"$item")
+    [[ $prog == /* ]] || continue
+
+    verdict=
+    if [[ ! -e $prog ]]; then
+      verdict=sure
+    else
+      for key in ${(k)found}; do
+        [[ $prog == $key/* ]] && verdict=$found[$key] && break
+      done
+    fi
+
+    [[ -n $verdict ]] && found[$item]=$verdict kb[$item]=4
   done
 
-  for item in ${(On)rows}; do
-    parts=("${(@ps:\t:)item}")
-    kb[$parts[3]]=$parts[1]
-    [[ $parts[2] == sure ]] && sure+=($parts[3]) || unsure+=($parts[3])
+  # sort by size, then split by verdict.
+  for item in ${(k)found}; do
+    rows+=("$kb[$item]"$'\t'"$item")
+  done
+
+  for item in ${${(On)rows}#*$'\t'}; do
+    [[ $found[$item] == sure ]] && sure+=($item) || unsure+=($item)
   done
 }
 
@@ -250,6 +310,12 @@ remove_leftovers() {
   fi
 
   for item in $sure; do
+    # stop a launchd job before its file goes, or it stays loaded until logout.
+    case $item in
+      */LaunchAgents/*) launchctl bootout gui/$UID $item &>/dev/null ;;
+      */LaunchDaemons/*) sudo launchctl bootout system $item &>/dev/null ;;
+    esac
+
     # system level files need root; everything else is ours. some tools (like
     # dotslash) make their folders read-only, which rm can't empty, so make
     # them writable and try again.
