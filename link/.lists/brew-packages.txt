@@ -10,6 +10,7 @@ lua-language-server
 mpv
 neovim
 node
+oven-sh/bun/bun
 pinentry-mac
 ripgrep
 rsync

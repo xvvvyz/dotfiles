@@ -1,4 +1,4 @@
-ableton-live-suite
+google-chrome
 jellyfin-media-player
 signal
 tailscale-app
