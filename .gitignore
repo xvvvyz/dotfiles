@@ -3,7 +3,6 @@ link/.codex/
 link/.config/.wrangler/
 link/.config/antigravity/
 link/.config/btop/
-link/.config/com.docker.sandboxes/
 link/.config/configstore/
 link/.config/dconf/
 link/.config/gtk-3.0/
@@ -12,7 +11,6 @@ link/.config/mimeapps.list
 link/.config/nextjs-nodejs/
 link/.config/protonvpn/
 link/.config/qBittorrent/
-link/.config/sandboxes/
 link/.config/sanity/
 link/.config/systemd/
 link/.config/user-dirs.dirs
