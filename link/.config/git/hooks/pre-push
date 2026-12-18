@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+zero="0000000000000000000000000000000000000000"
+
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ]; then
+    range="$local_sha --not --remotes"
+  else
+    range="$remote_sha..$local_sha"
+  fi
+  # shellcheck disable=SC2086
+  unsigned=$(git log --format='%h %G?' $range | awk '$2 == "N" { print $1 }')
+  if [ -n "$unsigned" ]; then
+    echo "pre-push: refusing unsigned commit(s): $(printf '%s' "$unsigned" | tr '\n' ' ')" >&2
+    exit 1
+  fi
+done

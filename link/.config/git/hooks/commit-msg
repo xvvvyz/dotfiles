@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+msg=$(grep -v '^#' "$1" | sed '/^[[:space:]]*$/d')
+first=$(printf '%s\n' "$msg" | head -n 1)
+
+case "$first" in
+  Merge\ *|Revert\ *|fixup!*|squash!*) exit 0 ;;
+esac
+
+lines=$(printf '%s\n' "$msg" | wc -l | tr -d ' ')
+if [ "$lines" -gt 1 ] || [ "${#first}" -gt 46 ]; then
+  echo "commit-msg: use one concise line <= 46 chars (got ${lines} lines, ${#first} chars)" >&2
+  exit 1
+fi
